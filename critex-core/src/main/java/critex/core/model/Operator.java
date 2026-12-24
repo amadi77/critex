@@ -1,7 +1,15 @@
 package critex.core.model;
 
+/**
+ * Comparison operators of a {@link ConditionParameter}. {@code critex.core.repo.Specifications} builds one predicate
+ * for each; an operator it cannot build fails with {@link IllegalArgumentException}.
+ *
+ * <p>NULL, NOT_NULL, IS_EMPTY and IS_NOT_EMPTY take no value. LIKE and the CONTAINS, STARTS_WITH and
+ * ENDS_WITH variants escape {@code %}, {@code _} and {@code \} in the value.
+ */
 public enum Operator {
     EQUALS,
+    EQUALS_IGNORE_CASE,
     LIKE,
     LIKE_IGNORE_CASE,
     GREATER_EQUALS,
@@ -34,5 +42,4 @@ public enum Operator {
     SIZE_LESS_THAN,
     SIZE_GREATER_EQUALS,
     SIZE_LESS_EQUALS
-
 }

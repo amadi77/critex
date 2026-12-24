@@ -1,29 +1,23 @@
 package critex.core.model;
 
-import java.lang.reflect.ParameterizedType;
-import java.lang.reflect.Type;
+import org.springframework.core.GenericTypeResolver;
 
 /**
- * Abstract class that provides ParameterizedType support for generic services.
- * This allows automatic extraction of the generic type T at runtime.
- * 
+ * Finds the generic type {@code T} of a subclass at runtime, also through intermediate base classes.
+ *
  * @author Ahmad Reza Mokhtari
  */
 public abstract class Parameterized<T> {
 
-    private Class<T> clazz;
+    private final Class<T> clazz;
 
     @SuppressWarnings("unchecked")
-    public Parameterized() {
-        Type type = getClass().getGenericSuperclass();
-        if (type instanceof ParameterizedType) {
-            Type[] typeArguments = ((ParameterizedType) type).getActualTypeArguments();
-            if (typeArguments.length > 0 && typeArguments[0] instanceof Class) {
-                clazz = (Class<T>) typeArguments[0];
-            }
-        }
+    protected Parameterized() {
+        Class<?>[] arguments = GenericTypeResolver.resolveTypeArguments(getClass(), Parameterized.class);
+        this.clazz = arguments == null ? null : (Class<T>) arguments[0];
     }
 
+    /** The type {@code T}, or null when the subclass does not fix it. */
     protected Class<T> getClazz() {
         return clazz;
     }

@@ -1,14 +1,25 @@
 package critex.core.repo;
 
-import critex.core.model.*;
+import critex.core.model.JoinReport;
+import critex.core.model.PageRequestParam;
+import critex.core.model.ReportCondition;
+import critex.core.model.ReportFilter;
 import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 import java.util.*;
 
 /**
- * Abstract service class that provides basic CRUD operations without generateReport methods.
- * This class extends Parameterized to support automatic type extraction.
+ * Base class for a service that reads one entity through {@link ReportCondition}s. Every read goes
+ * through a {@link SpecQuery}, so all of its rules apply here too.
+ *
+ * <ul>
+ *   <li>Joins given as strings are <strong>fetch</strong> joins: the association is loaded with the
+ *       entity. A paged read must not fetch a collection; it fails instead of paging in memory.</li>
+ *   <li>Clients can sort only on {@link #sortableFields()}, which is empty by default.</li>
+ *   <li>The {@code ...EqualConditions...} methods never drop a condition: a null value fails with
+ *       {@link IllegalArgumentException} instead of matching every row.</li>
+ * </ul>
  *
  * @author Ahmad Reza Mokhtari
  */
@@ -16,265 +27,186 @@ public abstract class AbstractService<T, R extends JpaSpecificationExecutor<T>> 
 
     protected R repository;
 
+    private volatile SpecQuery<T> query;
+
     protected AbstractService(R repository) {
         this.repository = repository;
     }
 
-    /**
-     * Get the repository instance
-     */
     protected R getRepository() {
         return repository;
     }
 
-    // ============= FILTERABLE METHODS (getAll APIs with generateReport) =============
+    /** The fields a client may sort on. Override it to allow sorting; empty by default. */
+    protected Set<String> sortableFields() {
+        return Set.of();
+    }
 
-    /**
-     * Find all entities with filter and pagination
-     */
+    /** The queries on this entity, for reads that have no method here. */
+    protected SpecQuery<T> query() {
+        SpecQuery<T> current = query;
+        if (current == null) {
+            current = SpecQuery.of(repository, getClazz(), sortableFields());
+            query = current;
+        }
+        return current;
+    }
+
+    // ============= LISTS AND PAGES =============
+
+    /** One page of rows, without a count query. */
     protected List<T> findAll(ReportCondition condition, PageRequestParam pageRequest) {
-        return getRepository().findAll(toPredicate(condition), PaginationUtils.getPageRequest(pageRequest)).toList();
+        return query().findAll(condition, pageRequest);
     }
 
-    /**
-     * Find all dto with filter
-     */
-    protected <DTO> List<DTO> findAllDto(ReportCondition condition, Class<DTO> clazz) {
-        return getRepository().findBy(toPredicate(condition), q -> q.as(clazz).all());
-    }
-
-    /**
-     * Find all ids with filter
-     */
-    protected List<Object> findAllId(ReportCondition condition) {
-        condition.setDeActiveFetch(true);
-        return getRepository().findBy(toPredicate(condition), q -> q.as(IdDto.class).all()).stream().map(IdDto::id).toList();
-    }
-
-    /**
-     * Find all entities with filter, pagination and joins
-     */
+    /** One page of rows with the given associations loaded, without a count query. */
     protected List<T> findAll(ReportCondition condition, PageRequestParam pageRequest, Collection<String> joins) {
-        if (joins != null) {
-            joins.forEach(condition::addJoinReport);
-        }
-        return getRepository()
-                .findAll(toPredicate(condition), PaginationUtils.getPageRequest(pageRequest))
-                .toList();
+        return findAll(withJoins(condition, toJoin(joins)), pageRequest);
     }
 
-    /**
-     * Find all entities as page with filter, pagination and joins
-     */
-    protected Page<T> findAllPage(ReportCondition condition, PageRequestParam pageRequest, Collection<String> joins) {
-        if (joins != null) {
-            joins.forEach(condition::addJoinReport);
-        }
-        return getRepository().findAll(toPredicate(condition), PaginationUtils.getPageRequest(pageRequest));
-    }
-
-    /**
-     * Find all entities as page with condition and pagination
-     */
+    /** One page of rows, with the total. */
     protected Page<T> findAllPage(ReportCondition condition, PageRequestParam pageRequest) {
-        return getRepository().findAll(toPredicate(condition), PaginationUtils.getPageRequest(pageRequest));
+        return query().findPage(condition, pageRequest);
     }
 
-    // ============= AGGREGATION METHODS WITH FILTER =============
+    /** One page of rows with the given associations loaded, with the total. */
+    protected Page<T> findAllPage(ReportCondition condition, PageRequestParam pageRequest, Collection<String> joins) {
+        return findAllPage(withJoins(condition, toJoin(joins)), pageRequest);
+    }
 
-    /**
-     * Count entities with filter
-     */
+    /** All matching rows as {@code clazz}. Unbounded. */
+    protected <DTO> List<DTO> findAllDto(ReportCondition condition, Class<DTO> clazz) {
+        return query().findAllDto(condition, clazz);
+    }
+
+    /** The ids of all matching rows, for an entity whose id attribute is named {@code id}. Unbounded. */
+    protected List<Object> findAllId(ReportCondition condition) {
+        return query().findAllDto(condition, IdView.class).stream().map(IdView::getId).toList();
+    }
+
+    // ============= COUNT AND EXISTS =============
+
     protected long count(ReportCondition condition) {
-        return getRepository().count(toPredicate(condition));
+        return query().count(condition);
     }
 
-    // ============= SINGLE RESULT METHODS WITH FILTER =============
-
-    protected Optional<T> findFirst(ReportCondition condition) {
-        PageRequestParam pageRequest = PageRequestParam.builder()
-                .pageNumber(0)
-                .pageSize(1)
-                .build();
-        List<T> results = findAll(condition, pageRequest);
-        return results.isEmpty() ? Optional.empty() : Optional.of(results.getFirst());
+    protected boolean exists(ReportCondition condition) {
+        return query().exists(condition);
     }
 
-    // ============= SEARCH METHODS =============
+    protected boolean exists(Map<String, Object> equalConditions) {
+        return exists(equalTo(equalConditions));
+    }
 
-    /**
-     * Search entities with text in multiple fields
-     */
+    // ============= SEARCH =============
+
+    /** One page of rows where at least one of {@code searchFields} contains {@code searchText}. */
     protected List<T> search(String searchText, List<String> searchFields, PageRequestParam pageRequest) {
-        ReportCondition condition = new ReportCondition();
-        ReportFilter orFilter = new ReportFilter();
-
-        for (String field : searchFields) {
-            orFilter.addContainsIgnoreCase(field, searchText);
-        }
-
-        condition.setOrFilter(orFilter);
-        return findAll(condition, pageRequest);
+        return searchPage(searchText, searchFields, pageRequest).getContent();
     }
 
-    /**
-     * Search entities with text in multiple fields and return as page
-     */
+    /** As {@link #search}, with the total. */
     protected Page<T> searchPage(String searchText, List<String> searchFields, PageRequestParam pageRequest) {
-        ReportCondition condition = new ReportCondition();
-        ReportFilter orFilter = new ReportFilter();
-
-        for (String field : searchFields) {
-            orFilter.addContainsIgnoreCase(field, searchText);
-        }
-
-        condition.setOrFilter(orFilter);
-        return findAllPage(condition, pageRequest);
+        return query().search(new ReportCondition(), searchText, searchFields, pageRequest);
     }
 
-    /**
-     * Find entity by ID with joins
-     */
+    // ============= SINGLE ROWS =============
+
+    /** The first matching row, if any; which one is undefined when several match. */
+    protected Optional<T> findFirst(ReportCondition condition) {
+        return findAll(condition, PageRequestParam.of(0, 1)).stream().findFirst();
+    }
+
+    /** The one matching row, if any; fails when more than one row matches. */
+    protected Optional<T> findOne(ReportCondition condition) {
+        return query().findOne(condition);
+    }
+
+    /** The row with this id and the given associations loaded, or null. */
     protected T getEntityById(Object id, Collection<String> joins) {
-        if (id == null) {
-            return null;
-        }
-        List<JoinReport> joinReports = joins != null ? joins.stream().map(JoinReport::of).toList() : new ArrayList<>();
-        List<T> result = repository.findAll(getById(id, joinReports));
-        return result.isEmpty() ? null : result.getFirst();
+        return getEntityByIdInnerJoin(id, toJoin(joins));
     }
 
-    /**
-     * Find entity by ID with inner joins
-     */
+    /** The row with this id and the given joins, or null. */
     protected T getEntityByIdInnerJoin(Object id, Collection<JoinReport> joins) {
         if (id == null) {
             return null;
         }
-        List<T> result = repository.findAll(getById(id, joins));
-        return result.isEmpty() ? null : result.getFirst();
+        JoinReport[] array = joins == null ? new JoinReport[0] : joins.toArray(JoinReport[]::new);
+        return query().findById(id, array).orElse(null);
     }
 
-    /**
-     * Find optional entity by ID with joins
-     */
     protected Optional<T> getEntityOptionalById(Object id, Collection<String> joins) {
-        T entity = getEntityById(id, joins);
-        return Optional.ofNullable(entity);
+        return Optional.ofNullable(getEntityById(id, joins));
     }
 
-    /**
-     * Find entities by equal conditions
-     */
-    protected List<T> getListByEqualConditions(Map<String, Object> conditions, Collection<String> joins) {
-        List<JoinReport> joinReports = joins != null ? joins.stream().map(JoinReport::of).toList() : new ArrayList<>();
-        ReportCondition reportCondition = new ReportCondition();
-        conditions.forEach(reportCondition::addEqual);
-        joinReports.forEach(reportCondition::addJoinReport);
-        return repository.findAll(toPredicate(reportCondition));
-    }
+    // ============= UNPAGED LISTS =============
 
-    /**
-     * Find entities by equal conditions with inner joins
-     */
-    protected List<T> getListByEqualConditionsInnerJoin(Map<String, Object> conditions, Collection<JoinReport> joins) {
-        ReportCondition reportCondition = new ReportCondition();
-        conditions.forEach(reportCondition::addEqual);
-        if (joins != null) {
-            joins.forEach(reportCondition::addJoinReport);
-        }
-        return repository.findAll(toPredicate(reportCondition));
-    }
-
-    /**
-     * Find entities by conditions with inner joins
-     */
-    protected List<T> getListByConditionsInnerJoin(ReportCondition mainCondition, Collection<JoinReport> joins) {
-        if (joins != null) {
-            joins.forEach(mainCondition::addJoinReport);
-        }
-        return repository.findAll(toPredicate(mainCondition));
-    }
-
-    /**
-     * Find single entity by equal conditions with inner joins
-     */
-    protected T getByEqualConditionsInnerJoin(Map<String, Object> conditions, Collection<JoinReport> joins) {
-        List<T> result = getListByEqualConditionsInnerJoin(conditions, joins);
-        return result.isEmpty() ? null : result.get(0);
-    }
-
-    /**
-     * Find single entity by conditions with inner joins
-     */
-    protected T getByConditionsInnerJoin(ReportCondition mainCondition, Collection<JoinReport> joins) {
-        List<T> result = getListByConditionsInnerJoin(mainCondition, joins);
-        return result.isEmpty() ? null : result.get(0);
-    }
-
-
-    /**
-     * Check if entity exists by condition
-     */
-    protected boolean exists(ReportCondition condition) {
-        return repository.count(toPredicate(condition)) > 0;
-    }
-
-    /**
-     * Check if entity exists by equal conditions
-     */
-    protected boolean exists(Map<String, Object> equalConditions) {
-        ReportCondition condition = new ReportCondition();
-        equalConditions.forEach(condition::addEqual);
-        return exists(condition);
-    }
-
-    /**
-     * Find entities by IDs
-     */
     protected List<T> findAllByIds(List<Object> ids) {
-        return repository.findAll(getAllByIds(ids, new ArrayList<>()));
+        return query().findAllByIds(ids);
     }
 
-    /**
-     * Find entities by IDs with joins
-     */
     protected List<T> findAllByIds(List<Object> ids, Collection<String> joins) {
-        List<JoinReport> joinReports = joins != null ? joins.stream().map(JoinReport::of).toList() : new ArrayList<>();
-        return repository.findAll(getAllByIds(ids, joinReports));
+        return query().findAllByIds(ids, toJoin(joins).toArray(JoinReport[]::new));
     }
 
-    /**
-     * Create new condition
-     */
+    protected List<T> getListByEqualConditions(Map<String, Object> conditions, Collection<String> joins) {
+        return getListByEqualConditionsInnerJoin(conditions, toJoin(joins));
+    }
+
+    protected List<T> getListByEqualConditionsInnerJoin(Map<String, Object> conditions, Collection<JoinReport> joins) {
+        return getListByConditionsInnerJoin(equalTo(conditions), joins);
+    }
+
+    protected List<T> getListByConditionsInnerJoin(ReportCondition condition, Collection<JoinReport> joins) {
+        return query().findAll(withJoins(condition, joins));
+    }
+
+    /** The first matching row, or null. */
+    protected T getByEqualConditionsInnerJoin(Map<String, Object> conditions, Collection<JoinReport> joins) {
+        return getByConditionsInnerJoin(equalTo(conditions), joins);
+    }
+
+    /** The first matching row, or null. */
+    protected T getByConditionsInnerJoin(ReportCondition condition, Collection<JoinReport> joins) {
+        return getListByConditionsInnerJoin(condition, joins).stream().findFirst().orElse(null);
+    }
+
+    // ============= BUILDERS =============
+
     protected ReportCondition newCondition() {
         return new ReportCondition();
     }
 
-    /**
-     * Create new filter
-     */
     protected ReportFilter newFilter() {
         return new ReportFilter();
     }
 
-    /**
-     * Create join report
-     */
+    /** A LEFT fetch join. */
     protected JoinReport join(String path) {
-        return JoinReport.of(path);
+        return JoinReport.fetch(path);
     }
 
-    /**
-     * Create multiple join reports
-     */
+    /** LEFT fetch joins. */
     protected List<JoinReport> joins(String... paths) {
-        List<JoinReport> joinReports = new ArrayList<>();
-        for (String path : paths) {
-            joinReports.add(join(path));
-        }
-        return joinReports;
+        return toJoin(Arrays.asList(paths));
     }
 
-    protected record IdDto(Object id){}
+    private static ReportCondition withJoins(ReportCondition condition, Collection<JoinReport> joins) {
+        if (joins != null) {
+            joins.forEach(condition::addJoinReport);
+        }
+        return condition;
+    }
+
+    private static ReportCondition equalTo(Map<String, Object> conditions) {
+        ReportCondition condition = new ReportCondition();
+        conditions.forEach(condition::addRequiredEqual);
+        return condition;
+    }
+
+    /** Projection used by {@link #findAllId}. */
+    public interface IdView {
+        Object getId();
+    }
 }

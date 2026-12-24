@@ -4,7 +4,6 @@ import critex.core.model.PageRequestParam;
 import critex.test.dto.filter.CommentReplyFilter;
 import critex.test.dto.request.CommentReplyRequest;
 import critex.test.dto.response.CommentReplyResponse;
-import critex.test.entity.Comment;
 import critex.test.entity.CommentReply;
 import critex.test.service.CommentReplyService;
 import lombok.RequiredArgsConstructor;

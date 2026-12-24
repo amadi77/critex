@@ -1,10 +1,11 @@
 package critex.test.controller;
 
-import critex.test.dto.request.UserRequest;
-import critex.test.dto.response.UserResponse;
-import critex.test.entity.User;
-import critex.test.repository.UserRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import critex.test.dto.request.UserRequest;
+import critex.test.entity.Post;
+import critex.test.entity.User;
+import critex.test.repository.PostRepository;
+import critex.test.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,12 +14,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
-import java.util.List;
-
-import static org.hamcrest.Matchers.*;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -33,8 +34,12 @@ public class UserControllerIT {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private PostRepository postRepository;
+
     @BeforeEach
     void setUp() {
+        postRepository.deleteAll();
         userRepository.deleteAll();
     }
 
@@ -80,6 +85,20 @@ public class UserControllerIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(2)))
                 .andExpect(jsonPath("$[*].username", containsInAnyOrder("user1", "user2")));
+    }
+
+    @Test
+    void shouldListEachUserOnceWhenFilteringByPostTitle() throws Exception {
+        User writer = userRepository.save(User.builder().username("writer").build());
+        userRepository.save(User.builder().username("reader").build());
+        postRepository.save(Post.builder().title("java one").userId(writer.getId()).build());
+        postRepository.save(Post.builder().title("java two").userId(writer.getId()).build());
+
+        mockMvc.perform(get("/users")
+                .param("postTitle", "java"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].username").value("writer"));
     }
 
     @Test

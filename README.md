@@ -6,101 +6,116 @@ Critex is a powerful Java library designed to simplify the generation of dynamic
 
 The project is organized as a multi-module Maven project:
 
-- **`critex-core`**: Contains the main library logic, including specification generators and abstract service implementations.
+- **`critex-core`**: Contains the main library logic, including the query builder, `SpecQuery` and the base service.
 - **`test-module`**: A sample Spring Boot application demonstrating how to integrate and use the `critex-core` library with entities like `User`, `Post`, and `Comment`.
 
 ## critex-core Module Features
 
 The `critex-core` module provides a set of tools to transform DTOs or filter objects into JPA Specifications automatically.
 
-### Logic Behind the Library
+### How It Works
 
-The library's core philosophy is to decouple query definitions from technical JPA implementation.
-
-1.  **Dynamic Specification Building**: `SpecificationGenerator` recursively traverses `ReportCondition` and its `JoinReport` children. It uses the `CriteriaBuilder` API to create `Predicate` objects for each filter based on the `Operator` enum.
-2.  **Join and Fetch Management**: It distinguishes between `Join` (filtering on related entities) and `Fetch` (eagerly loading related entities to avoid N+1 problems).
-3.  **Generic Type Extraction**: The `Parameterized<T>` class uses reflection to automatically determine the entity type `T` at runtime, ensuring that Specifications are correctly typed without manual configuration.
-4.  **Fluent API**: `ReportCondition` and `ReportFilter` provide a fluent interface for building complex logical trees (AND/OR) that map directly to SQL `WHERE` clauses.
+1.  You describe a query with a `ReportCondition`: filters, OR groups, joins and `distinct`.
+2.  `Specifications` turns it into a Spring Data `Specification` using the `CriteriaBuilder` API.
+3.  `SpecQuery` runs it and enforces the safety rules below. `AbstractService` is a base class that holds a `SpecQuery` for you.
 
 ### Key Classes
 
-#### 1. `SpecificationGenerator<T>`
-An abstract base class that handles the heavy lifting of converting `ReportCondition` and `ReportFilter` objects into JPA `Predicate` and `Specification`.
-- Supports complex joins (inner and outer).
-- Supports fetching (lazy to eager conversion for reports).
-- Handles a wide range of operators (Equality, String matching, Numeric comparisons, Null checks, Collections, etc.).
+| Class | Purpose |
+| --- | --- |
+| `SpecQuery<T>` | Lists, pages, keyset scroll, single rows, search, count, exists, projections, locked reads |
+| `AbstractService<T, R>` | Base service with the same reads as protected methods |
+| `ReportCondition`, `ReportFilter` | The filters: AND parameters plus any number of OR groups |
+| `JoinReport` | A plain or fetch join with its own filter and child joins |
+| `PageRequestParam` | Paging and sorting as a client sends it |
+| `@Partitioned` | Marks an entity whose reads must have a date range |
+| `LockingSpecificationExecutor<T>` | Adds a `PESSIMISTIC_WRITE` finder, used by `SpecQuery.lockById` |
+| `BaseRepo` | Base class for hand-written HQL and SQL |
 
-#### 2. `AbstractService<T, R>`
-A generic base service class that extends `SpecificationGenerator`. It provides standard CRUD and search operations:
-- `findAll(ReportCondition, PageRequestParam)`: Retrieves entities based on filters and pagination.
-- `findAllPage(ReportCondition, PageRequestParam)`: Returns a `Page<T>` for Spring Data compatibility.
-- `getEntityById(Object id, Collection<String> joins)`: Retrieves a single entity with optional eager fetching of associations.
-- `exists(ReportCondition)`: Checks for existence based on dynamic filters.
-- `search(String searchText, List<String> searchFields, ...)`: Performs global search across multiple fields.
+### Safety Rules
 
-#### 3. `ReportCondition` & `ReportFilter`
-Fluent DTOs used to define query criteria:
-- **`ReportFilter`**: A container for `ConditionParameter` objects (field, value, operator). Supports `AND` and `OR` logic.
-- **`ReportCondition`**: The top-level object containing the main filter, joins, sorting, and pagination details.
-
-#### 4. `Operator` Enum
-Defines the supported operations, including:
-- `EQUALS`, `NOT_EQUALS`, `LIKE`, `CONTAINS`, `STARTS_WITH`, `ENDS_WITH` (with Case-Insensitive variants).
-- `GREATER_THAN`, `LESS_THAN`, `BETWEEN`, `IN`, `NOT_IN`.
-- `NULL`, `NOT_NULL`, `IS_EMPTY`, `IS_NOT_EMPTY`.
-- `SIZE_EQUALS`, `SIZE_GREATER_THAN`, etc. (for collection size).
+- **Optional and required filters.** `addEqual` and the other `add*` methods skip a null value, which suits optional filters. For a condition that must always apply, such as a tenant id, use `addRequiredEqual` or `addRequiredIn`: they throw on null.
+- **Fetch is opt-in.** `JoinReport.of` and `addJoinReport` only filter. `JoinReport.fetch` and `addFetch` also load the association.
+- **No in-memory paging.** A paged or limited read that fetches a collection fails.
+- **Sorting is limited** to the fields you allow, and the page size to 100.
+- **`LIKE` input is escaped**, so `%` and `_` in user input are plain characters.
+- **OR groups are flat.** Add several with `addOrFilter`; they are joined with AND. A group inside a group is rejected.
+- **Joins are copied when added**, so a shared `JoinReport` cannot carry a filter from one query to another. Changing the original afterwards throws; use the join that `addJoinReport` returns.
+- **`findOne` fails** when more than one row matches.
 
 ## Usage Example
 
-### 1. Repository Setup
-Your repository should extend both `JpaRepository` and `JpaSpecificationExecutor`.
+### 1. Repository
 
 ```java
 public interface UserRepository extends JpaRepository<User, Long>, JpaSpecificationExecutor<User> {}
 ```
 
-### 2. Service Implementation
-Extend `AbstractService` and implement a method to map your Filter DTO to a `ReportCondition`.
+### 2. Service
 
 ```java
 @Service
 public class UserService extends AbstractService<User, UserRepository> {
+
     public UserService(UserRepository repository) {
         super(repository);
+    }
+
+    @Override
+    protected Set<String> sortableFields() {
+        return Set.of("id", "username");
     }
 
     public ReportCondition generateReport(UserFilter filter) {
         ReportCondition condition = new ReportCondition();
         condition.addContainsIgnoreCase("username", filter.getUsername());
-        condition.addEqual("email", filter.getEmail());
-        
-        // Dynamic Join and filtering on associated entities
+
         if (filter.getPostTitle() != null) {
-            JoinReport postJoin = JoinReport.of("posts", JoinType.INNER, false);
-            postJoin.getFilter().addLike("title", filter.getPostTitle());
-            condition.addJoinReport(postJoin);
+            JoinReport posts = JoinReport.of("posts", JoinType.INNER);
+            posts.getFilter().addLike("title", filter.getPostTitle());
+            condition.addJoinReport(posts);
+            condition.setDistinct(true); // one row per user, not one per matching post
         }
         return condition;
     }
-    
-    // Wrap protected methods for public access
+
     public Page<User> getAll(ReportCondition condition, PageRequestParam pageRequest) {
         return findAllPage(condition, pageRequest);
     }
 }
 ```
 
-### 3. Controller Integration
-Use the service to handle incoming requests with filtering and pagination.
+Without the base class, create a `SpecQuery` yourself:
+
+```java
+SpecQuery<User> query = SpecQuery.of(userRepository, User.class, Set.of("username"));
+```
+
+### 3. Controller
 
 ```java
 @GetMapping
 public List<UserResponse> list(@ParameterObject UserFilter filter, @ParameterObject PageRequestParam pageRequest) {
-    ReportCondition condition = userService.generateReport(filter);
-    Page<User> page = userService.getAll(condition, pageRequest);
+    Page<User> page = userService.getAll(userService.generateReport(filter), pageRequest);
     return page.map(UserResponse::new).getContent();
 }
 ```
+
+### OR Groups
+
+```java
+// (username = 'ann' or username = 'bob') and (email = :a or email = :b)
+new ReportCondition()
+        .addOrFilter(new ReportFilter().addEqual("username", "ann").addEqual("username", "bob"))
+        .addOrFilter(new ReportFilter().addEqual("email", a).addEqual("email", b));
+```
+
+## Upgrading From the First Version
+
+- `JoinReport.of(key)` and `addJoinReport(key)` no longer fetch. Use `JoinReport.fetch(key)` or `addFetch(key)`.
+- Services must override `sortableFields()` to allow sorting.
+- `setDeActiveFetch` is gone: count, exists and projection queries never fetch.
+- The `...EqualConditions...` methods throw on a null value instead of skipping it.
 
 ## Packaging and Dependencies
 
@@ -149,9 +164,8 @@ mvn spring-boot:run -pl test-module
 Once running, you can access the Swagger UI to interact with the API:
 `http://localhost:8080/swagger-ui.html`
 
-### Running Integration Tests
-To verify the library's functionality through the integration tests in `test-module`:
+### Running the Tests
 ```bash
-mvn test -pl test-module
+mvn test
 ```
-This will execute the `UserControllerIT`, `PostControllerIT`, etc., which cover CRUD and dynamic filtering scenarios.
+This runs the unit tests of `critex-core` and, in `test-module`, `SpecQueryTest` (the safety rules against H2) and the controller tests.

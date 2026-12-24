@@ -10,6 +10,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Set;
 
 @Service
 public class CommentReplyService extends AbstractService<CommentReply, CommentReplyRepository> {
@@ -18,13 +19,18 @@ public class CommentReplyService extends AbstractService<CommentReply, CommentRe
         super(repository);
     }
 
+    @Override
+    protected Set<String> sortableFields() {
+        return Set.of("id");
+    }
+
     public ReportCondition generateReport(CommentReplyFilter filter) {
         ReportCondition condition = new ReportCondition();
         condition.addContainsIgnoreCase("content", filter.getContent());
         condition.addEqual("commentId", filter.getCommentId());
         condition.addEqual("userId", filter.getUserId());
 
-        condition.addJoinReport("user");
+        condition.addFetch("user");
         return condition;
     }
 

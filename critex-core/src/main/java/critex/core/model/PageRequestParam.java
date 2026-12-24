@@ -1,10 +1,17 @@
 package critex.core.model;
 
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.*;
 
 import java.util.List;
 
+/**
+ * Paging and sorting as a client sends it. Turned into a Spring {@code Pageable} by
+ * {@link PaginationUtils#getPageRequest(PageRequestParam, java.util.Set)}, which clamps the page size to
+ * {@link PaginationUtils#MAX_PAGE_SIZE} and accepts only whitelisted sort fields. {@code sortBy} wins
+ * over {@code sortFields} when both are set.
+ */
 @AllArgsConstructor
 @NoArgsConstructor
 @Setter
@@ -17,6 +24,7 @@ public class PageRequestParam {
     private int pageNumber = 0;
 
     @Min(value = 1, message = "page size must be at least 1")
+    @Max(value = PaginationUtils.MAX_PAGE_SIZE, message = "page size must be at most 100")
     @Builder.Default
     private int pageSize = 10;
 
@@ -75,12 +83,14 @@ public class PageRequestParam {
         return this;
     }
 
+    /** The next page, with the same size and sort. */
     public PageRequestParam nextPage() {
-        return of(this.pageNumber + 1, this.pageSize, this.sortBy, this.sortDirection);
+        return new PageRequestParam(pageNumber + 1, pageSize, sortBy, sortDirection, sortFields);
     }
 
+    /** The previous page (never below 0), with the same size and sort. */
     public PageRequestParam previousPage() {
-        return of(Math.max(0, this.pageNumber - 1), this.pageSize, this.sortBy, this.sortDirection);
+        return new PageRequestParam(Math.max(0, pageNumber - 1), pageSize, sortBy, sortDirection, sortFields);
     }
 
     public PageRequestParam withSize(int size) {

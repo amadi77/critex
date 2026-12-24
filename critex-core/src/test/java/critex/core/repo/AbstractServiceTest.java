@@ -1,12 +1,16 @@
 package critex.core.repo;
 
-import critex.core.model.*;
+import critex.core.model.PageRequestParam;
+import critex.core.model.ReportCondition;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
-import java.util.*;
+import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -82,12 +86,26 @@ public class AbstractServiceTest {
         ReportCondition condition = new ReportCondition();
         PageRequestParam pageRequest = PageRequestParam.of(0, 10);
         
-        Page<TestEntity> mockPage = mock(Page.class);
-        when(mockPage.toList()).thenReturn(Collections.emptyList());
-        when(mockRepo.findAll(any(Specification.class), any(org.springframework.data.domain.Pageable.class)))
-                .thenReturn(mockPage);
+        Page<TestEntity> mockPage = new PageImpl<>(List.of(new TestEntity(1L, "a")));
+        when(mockRepo.findAll(any(Specification.class), any(Pageable.class))).thenReturn(mockPage);
 
-        service.findAll(condition, pageRequest);
-        verify(mockRepo).findAll(any(Specification.class), any(org.springframework.data.domain.Pageable.class));
+        assertEquals(1, service.findAllPage(condition, pageRequest).getTotalElements());
+        verify(mockRepo).findAll(any(Specification.class), any(Pageable.class));
+    }
+
+    @Test
+    public void sortingIsRejectedUnlessTheServiceAllowsTheField() {
+        TestAbstractService service = new TestAbstractService(mock(TestRepository.class));
+        PageRequestParam sorted = PageRequestParam.of(0, 10, "name");
+
+        assertThrows(IllegalArgumentException.class, () -> service.findAllPage(new ReportCondition(), sorted));
+    }
+
+    @Test
+    public void equalConditionsNeverDropANullValue() {
+        TestAbstractService service = new TestAbstractService(mock(TestRepository.class));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.getListByEqualConditions(Collections.singletonMap("name", null), null));
     }
 }

@@ -6,14 +6,12 @@ import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
 import java.util.Collection;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -28,15 +26,13 @@ public class SpecificationGeneratorTest {
         Path path = mock(Path.class);
         Predicate predicate = mock(Predicate.class);
 
-        // Create a concrete instance for testing non-static methods if needed,
-        // although getCorrespondingPredicate is static.
-        
         // Mock common CriteriaBuilder methods to avoid NullPointerException
         when(cb.conjunction()).thenReturn(predicate);
         when(cb.disjunction()).thenReturn(predicate);
-        when(cb.equal(any(), any())).thenReturn(predicate);
-        when(cb.notEqual(any(), any())).thenReturn(predicate);
-        when(cb.like(any(Path.class), anyString())).thenReturn(predicate);
+        when(cb.equal(any(), any(Object.class))).thenReturn(predicate);
+        when(cb.notEqual(any(), any(Object.class))).thenReturn(predicate);
+        when(cb.like(any(), anyString(), anyChar())).thenReturn(predicate);
+        when(cb.notLike(any(), anyString(), anyChar())).thenReturn(predicate);
         when(cb.lower(any())).thenReturn(path);
         when(cb.greaterThan(any(), any(Comparable.class))).thenReturn(predicate);
         when(cb.greaterThanOrEqualTo(any(), any(Comparable.class))).thenReturn(predicate);
@@ -60,12 +56,12 @@ public class SpecificationGeneratorTest {
         // Test each operator to ensure it's handled in the switch statement
         for (Operator operator : Operator.values()) {
             Object testValue = getTestValue(operator);
-            ConditionParameter param = new ConditionParameter("testField", testValue, operator);
+            ConditionParameter param = ConditionParameter.of("testField", testValue, operator);
             
             assertDoesNotThrow(() -> {
-                // Call protected static method directly since it's in the same package
-                SpecificationGenerator.getCorrespondingPredicate(cb, param, path);
-            }, "Operator " + operator + " should be implemented in getCorrespondingPredicate");
+                // Call the package-private method directly since it's in the same package
+                Specifications.predicate(cb, param, path);
+            }, "Operator " + operator + " should be implemented in Specifications");
         }
     }
 

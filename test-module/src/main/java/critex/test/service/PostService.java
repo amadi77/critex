@@ -10,6 +10,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Set;
 
 @Service
 public class PostService extends AbstractService<Post, PostRepository> {
@@ -18,12 +19,17 @@ public class PostService extends AbstractService<Post, PostRepository> {
         super(repository);
     }
 
+    @Override
+    protected Set<String> sortableFields() {
+        return Set.of("id", "title");
+    }
+
     public ReportCondition generateReport(PostFilter filter) {
         ReportCondition condition = new ReportCondition();
         condition.addContainsIgnoreCase("title", filter.getTitle());
         condition.addContainsIgnoreCase("content", filter.getContent());
         condition.addEqual("userId", filter.getUserId());
-        condition.addJoinReport("user");
+        condition.addFetch("user");
         return condition;
     }
 
